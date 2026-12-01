@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>A Tiny RISC-V CPU Simulator: Architecture, Datapath & Implementation Guide</title>
+<style>
+  @page {
+    size: A4;
+    margin: 20mm 18mm 20mm 18mm;
+    @bottom-right {
+      content: counter(page);
+      font-size: 9pt;
+      color: #666;
+    }
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #1e293b;
+    line-height: 1.55;
+    font-size: 10.5pt;
+  }
+  h1 {
+    font-size: 24pt;
+    color: #0f172a;
+    border-bottom: 3px solid #2563eb;
+    padding-bottom: 8px;
+    margin-top: 0;
+  }
+  h2 {
+    font-size: 15pt;
+    color: #1e3a8a;
+    border-bottom: 1px solid #cbd5e1;
+    padding-bottom: 4px;
+    margin-top: 24px;
+    page-break-after: avoid;
+  }
+  h3 {
+    font-size: 12pt;
+    color: #1e40af;
+    margin-top: 16px;
+    page-break-after: avoid;
+  }
+  p, li {
+    color: #334155;
+  }
+  code {
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+    background: #f1f5f9;
+    padding: 2px 5px;
+    border-radius: 4px;
+    font-size: 9.5pt;
+    color: #0f172a;
+  }
+  pre {
+    background: #0f172a;
+    color: #f8fafc;
+    padding: 12px 14px;
+    border-radius: 6px;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 9pt;
+    overflow-x: auto;
+    line-height: 1.45;
+  }
+  pre code {
+    background: transparent;
+    color: #f8fafc;
+    padding: 0;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 14px 0;
+    font-size: 9pt;
+    page-break-inside: avoid;
+  }
+  th {
+    background: #1e3a8a;
+    color: #ffffff;
+    font-weight: 600;
+    text-align: left;
+    padding: 8px 10px;
+  }
+  td {
+    border-bottom: 1px solid #e2e8f0;
+    padding: 7px 10px;
+  }
+  tr:nth-child(even) td {
+    background: #f8fafc;
+  }
+  .callout {
+    background: #eff6ff;
+    border-left: 4px solid #3b82f6;
+    padding: 10px 14px;
+    border-radius: 0 6px 6px 0;
+    margin: 12px 0;
+  }
+  .callout-warning {
+    background: #fffbeb;
+    border-left: 4px solid #f59e0b;
+    padding: 10px 14px;
+    border-radius: 0 6px 6px 0;
+    margin: 12px 0;
+  }
+  .callout-title {
+    font-weight: bold;
+    color: #1e3a8a;
+    margin-bottom: 4px;
+  }
+  .callout-warning .callout-title {
+    color: #b45309;
+  }
+  .diagram-box {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 12px;
+    text-align: center;
+    margin: 14px 0;
+  }
+  .bit-format {
+    display: flex;
+    width: 100%;
+    border: 1px solid #334155;
+    margin: 6px 0 14px 0;
+    font-family: monospace;
+    font-size: 8.5pt;
+    text-align: center;
+  }
+  .bit-field {
+    border-right: 1px solid #94a3b8;
+    padding: 6px 2px;
+    background: #f1f5f9;
+  }
+  .bit-field:last-child {
+    border-right: none;
+  }
+  .bit-label {
+    font-size: 7pt;
+    color: #64748b;
+    display: block;
+  }
+</style>
+</head>
+<body>
+
+<h1>A Tiny RISC-V CPU Simulator</h1>
+<p><strong>Architecture, Microarchitecture, Datapath & Systematic Debugging Guide</strong></p>
+<p><em>Target Architecture: RISC-V RV32I Base Integer Instruction Set</em></p>
+
+<h2>1. What is a CPU Fundamentally?</h2>
+<p>A CPU is a deterministic state machine driven by a clock. On every cycle, it executes a continuous instruction cycle:</p>
+<ol>
+  <li><strong>Fetch (IF):</strong> Retrieve 32-bit instruction from memory at the current Program Counter (PC). Increment PC by 4.</li>
+  <li><strong>Decode (ID):</strong> Parse instruction opcode, registers (<code>rs1</code>, <code>rs2</code>, <code>rd</code>), and reconstruct immediate values.</li>
+  <li><strong>Execute (EX):</strong> Compute arithmetic/logical results in the ALU or calculate memory addresses and branch outcomes.</li>
+  <li><strong>Memory (MEM):</strong> Access data memory for Loads (<code>lw</code>, <code>lb</code>, etc.) or Stores (<code>sw</code>, <code>sb</code>, etc.).</li>
+  <li><strong>Write-Back (WB):</strong> Write the computed result or loaded memory value back into destination register <code>rd</code>.</li>
+</ol>
+
+<div class="callout">
+  <div class="callout-title">The Invariant of x0</div>
+  In RISC-V, register <code>x0</code> is hardwired to 0. Any write to <code>x0</code> is silently discarded. Any read returns 0. This elegant rule allows <code>NOP</code>, register copy (<code>MOV</code>), and unary negation (<code>NEG</code>) to be pseudo-instructions mapped directly to existing hardware instructions without extra opcodes!
+</div>
+
+<h2>2. Architectural Registers (RV32I)</h2>
+<table>
+  <tr><th>Register</th><th>ABI Name</th><th>Description</th><th>Saver</th></tr>
+  <tr><td><code>x0</code></td><td><code>zero</code></td><td>Hardwired Zero</td><td>—</td></tr>
+  <tr><td><code>x1</code></td><td><code>ra</code></td><td>Return Address</td><td>Caller</td></tr>
+  <tr><td><code>x2</code></td><td><code>sp</code></td><td>Stack Pointer</td><td>Callee</td></tr>
+  <tr><td><code>x3</code></td><td><code>gp</code></td><td>Global Pointer</td><td>—</td></tr>
+  <tr><td><code>x4</code></td><td><code>tp</code></td><td>Thread Pointer</td><td>—</td></tr>
+  <tr><td><code>x5-x7</code></td><td><code>t0-t2</code></td><td>Temporaries</td><td>Caller</td></tr>
+  <tr><td><code>x8</code></td><td><code>s0/fp</code></td><td>Saved Register / Frame Pointer</td><td>Callee</td></tr>
+  <tr><td><code>x9</code></td><td><code>s1</code></td><td>Saved Register</td><td>Callee</td></tr>
+  <tr><td><code>x10-x11</code></td><td><code>a0-a1</code></td><td>Function Arguments & Return Values</td><td>Caller</td></tr>
+  <tr><td><code>x12-x17</code></td><td><code>a2-a7</code></td><td>Function Arguments</td><td>Caller</td></tr>
+  <tr><td><code>x18-x27</code></td><td><code>s2-s11</code></td><td>Saved Registers</td><td>Callee</td></tr>
+  <tr><td><code>x28-x31</code></td><td><code>t3-t6</code></td><td>Temporaries</td><td>Caller</td></tr>
+</table>
+
+<h2>3. Instruction Formats & Bit Reconstruction</h2>
+<p>RISC-V instructions are strictly 32 bits wide. Register fields are fixed at uniform bit indices across all formats to allow immediate hardware decoding:</p>
+
+<div class="diagram-box">
+  <svg viewBox="0 0 700 240" style="width: 100%; height: auto;">
+    <!-- R-Type -->
+    <text x="10" y="22" font-family="monospace" font-size="12" font-weight="bold" fill="#1e3a8a">R-Type:</text>
+    <rect x="70" y="8" width="160" height="25" fill="#e2e8f0" stroke="#475569"/>
+    <text x="150" y="25" font-family="monospace" font-size="11" text-anchor="middle">funct7 [31:25]</text>
+    <rect x="230" y="8" width="90" height="25" fill="#fef3c7" stroke="#475569"/>
+    <text x="275" y="25" font-family="monospace" font-size="11" text-anchor="middle">rs2 [24:20]</text>
+    <rect x="320" y="8" width="90" height="25" fill="#fef3c7" stroke="#475569"/>
+    <text x="365" y="25" font-family="monospace" font-size="11" text-anchor="middle">rs1 [19:15]</text>
+    <rect x="410" y="8" width="80" height="25" fill="#e2e8f0" stroke="#475569"/>
+    <text x="450" y="25" font-family="monospace" font-size="11" text-anchor="middle">funct3 [14:12]</text>
+    <rect x="490" y="8" width="90" height="25" fill="#dcfce7" stroke="#475569"/>
+    <text x="535" y="25" font-family="monospace" font-size="11" text-anchor="middle">rd [11:7]</text>
+    <rect x="580" y="8" width="110" height="25" fill="#fee2e2" stroke="#475569"/>
+    <text x="635" y="25" font-family="monospace" font-size="11" text-anchor="middle">opcode [6:0]</text>
+
+    <!-- I-Type -->
+    <text x="10" y="67" font-family="monospace" font-size="12" font-weight="bold" fill="#1e3a8a">I-Type:</text>
+    <rect x="70" y="53" width="250" height="25" fill="#e0e7ff" stroke="#475569"/>
+    <text x="195" y="70" font-family="monospace" font-size="11" text-anchor="middle">imm[11:0] [31:20]</text>
+    <rect x="320" y="53" width="90" height="25" fill="#fef3c7" stroke="#475569"/>
+    <text x="365" y="70" font-family="monospace" font-size="11" text-anchor="middle">rs1 [19:15]</text>
+    <rect x="410" y="53" width="80" height="25" fill="#e2e8f0" stroke="#475569"/>
+    <text x="450" y="70" font-family="monospace" font-size="11" text-anchor="middle">funct3 [14:12]</text>
+    <rect x="490" y="53" width="90" height="25" fill="#dcfce7" stroke="#475569"/>
+    <text x="535" y="70" font-family="monospace" font-size="11" text-anchor="middle">rd [11:7]</text>
+    <rect x="580" y="53" width="110" height="25" fill="#fee2e2" stroke="#475569"/>
+    <text x="635" y="70" font-family="monospace" font-size="11" text-anchor="middle">opcode [6:0]</text>
+
+    <!-- S-Type -->
+    <text x="10" y="112" font-family="monospace" font-size="12" font-weight="bold" fill="#1e3a8a">S-Type:</text>
+    <rect x="70" y="98" width="160" height="25" fill="#e0e7ff" stroke="#475569"/>
+    <text x="150" y="115" font-family="monospace" font-size="11" text-anchor="middle">imm[11:5] [31:25]</text>
+    <rect x="230" y="98" width="90" height="25" fill="#fef3c7" stroke="#475569"/>
+    <text x="275" y="115" font-family="monospace" font-size="11" text-anchor="middle">rs2 [24:20]</text>
+    <rect x="320" y="98" width="90" height="25" fill="#fef3c7" stroke="#475569"/>
+    <text x="365" y="115" font-family="monospace" font-size="11" text-anchor="middle">rs1 [19:15]</text>
+    <rect x="410" y="98" width="80" height="25" fill="#e2e8f0" stroke="#475569"/>
+    <text x="450" y="115" font-family="monospace" font-size="11" text-anchor="middle">funct3 [14:12]</text>
+    <rect x="490" y="98" width="90" height="25" fill="#e0e7ff" stroke="#475569"/>
+    <text x="535" y="115" font-family="monospace" font-size="11" text-anchor="middle">imm[4:0] [11:7]</text>
+    <rect x="580" y="98" width="110" height="25" fill="#fee2e2" stroke="#475569"/>
+    <text x="635" y="115" font-family="monospace" font-size="11" text-anchor="middle">opcode [6:0]</text>
+
+    <!-- B-Type -->
+    <text x="10" y="157" font-family="monospace" font-size="12" font-weight="bold" fill="#1e3a8a">B-Type:</text>
+    <rect x="70" y="143" width="160" height="25" fill="#f3e8ff" stroke="#475569"/>
+    <text x="150" y="160" font-family="monospace" font-size="10" text-anchor="middle">imm[12|10:5] [31:25]</text>
+    <rect x="230" y="143" width="90" height="25" fill="#fef3c7" stroke="#475569"/>
+    <text x="275" y="160" font-family="monospace" font-size="11" text-anchor="middle">rs2 [24:20]</text>
+    <rect x="320" y="143" width="90" height="25" fill="#fef3c7" stroke="#475569"/>
+    <text x="365" y="160" font-family="monospace" font-size="11" text-anchor="middle">rs1 [19:15]</text>
+    <rect x="410" y="143" width="80" height="25" fill="#e2e8f0" stroke="#475569"/>
+    <text x="450" y="160" font-family="monospace" font-size="11" text-anchor="middle">funct3 [14:12]</text>
+    <rect x="490" y="143" width="90" height="25" fill="#f3e8ff" stroke="#475569"/>
+    <text x="535" y="160" font-family="monospace" font-size="10" text-anchor="middle">imm[4:1|11] [11:7]</text>
+    <rect x="580" y="143" width="110" height="25" fill="#fee2e2" stroke="#475569"/>
+    <text x="635" y="160" font-family="monospace" font-size="11" text-anchor="middle">opcode [6:0]</text>
+
+    <!-- U & J -->
+    <text x="10" y="202" font-family="monospace" font-size="12" font-weight="bold" fill="#1e3a8a">U/J Type:</text>
+    <rect x="70" y="188" width="420" height="25" fill="#ccfbf1" stroke="#475569"/>
+    <text x="280" y="205" font-family="monospace" font-size="11" text-anchor="middle">imm[31:12] (U) / imm[20|10:1|11|19:12] (J)</text>
+    <rect x="490" y="188" width="90" height="25" fill="#dcfce7" stroke="#475569"/>
+    <text x="535" y="205" font-family="monospace" font-size="11" text-anchor="middle">rd [11:7]</text>
+    <rect x="580" y="188" width="110" height="25" fill="#fee2e2" stroke="#475569"/>
+    <text x="635" y="205" font-family="monospace" font-size="11" text-anchor="middle">opcode [6:0]</text>
+  </svg>
+</div>
+
+<h3>Exact Immediate Extraction Formulas (in C):</h3>
+<pre><code>// 1. I-Type Immediate (Sign-extended 12-bit)
+int32_t imm_i = (int32_t)inst >> 20;
+
+// 2. S-Type Immediate (Store: inst[31:25] | inst[11:7])
+int32_t imm_s = (((int32_t)inst >> 25) << 5) | ((inst >> 7) & 0x1F);
+
+// 3. B-Type Immediate (Branch: inst[31] | inst[7] | inst[30:25] | inst[11:8] | 0)
+int32_t imm_b = (((int32_t)inst >> 31) << 12) |
+                (((inst >> 7) & 1) << 11)     |
+                (((inst >> 25) & 0x3F) << 5)   |
+                (((inst >> 8) & 0xF) << 1);
+
+// 4. U-Type Immediate (Upper 20 bits)
+int32_t imm_u = (int32_t)(inst & 0xFFFFF000);
+
+// 5. J-Type Immediate (Jump: inst[31] | inst[19:12] | inst[20] | inst[30:21] | 0)
+int32_t imm_j = (((int32_t)inst >> 31) << 20)  |
+                (((inst >> 12) & 0xFF) << 12)  |
+                (((inst >> 20) & 1) << 11)     |
+                (((inst >> 21) & 0x3FF) << 1);</code></pre>
+
+<h2>4. Datapath & Control Unit Signals</h2>
+<p>The Control Unit evaluates the 7-bit <code>opcode</code> and issues control lines to multiplexers, the ALU, and memory interfaces:</p>
+
+<table>
+  <tr><th>Instruction Class</th><th>Opcode</th><th>RegWrite</th><th>ALUSrc</th><th>MemRead</th><th>MemWrite</th><th>MemToReg</th><th>Branch</th><th>Jump</th></tr>
+  <tr><td><strong>R-Type</strong> (<code>add, sub...</code>)</td><td><code>0x33</code></td><td>1</td><td>0 (rs2)</td><td>0</td><td>0</td><td>0 (ALU)</td><td>0</td><td>0</td></tr>
+  <tr><td><strong>I-Type ALU</strong> (<code>addi, andi...</code>)</td><td><code>0x13</code></td><td>1</td><td>1 (imm)</td><td>0</td><td>0</td><td>0 (ALU)</td><td>0</td><td>0</td></tr>
+  <tr><td><strong>Load</strong> (<code>lw, lb...</code>)</td><td><code>0x03</code></td><td>1</td><td>1 (imm)</td><td>1</td><td>0</td><td>1 (Mem)</td><td>0</td><td>0</td></tr>
+  <tr><td><strong>Store</strong> (<code>sw, sb...</code>)</td><td><code>0x23</code></td><td>0</td><td>1 (imm)</td><td>0</td><td>1</td><td>X</td><td>0</td><td>0</td></tr>
+  <tr><td><strong>Branch</strong> (<code>beq, bne...</code>)</td><td><code>0x63</code></td><td>0</td><td>0 (rs2)</td><td>0</td><td>0</td><td>X</td><td>1</td><td>0</td></tr>
+  <tr><td><strong>JAL</strong> (Jump & Link)</td><td><code>0x6F</code></td><td>1</td><td>X</td><td>0</td><td>0</td><td>2 (PC+4)</td><td>0</td><td>1</td></tr>
+  <tr><td><strong>JALR</strong> (Indirect Jump)</td><td><code>0x67</code></td><td>1</td><td>1 (imm)</td><td>0</td><td>0</td><td>2 (PC+4)</td><td>0</td><td>1</td></tr>
+  <tr><td><strong>LUI</strong></td><td><code>0x37</code></td><td>1</td><td>1 (imm)</td><td>0</td><td>0</td><td>0 (ALU)</td><td>0</td><td>0</td></tr>
+  <tr><td><strong>AUIPC</strong></td><td><code>0x17</code></td><td>1</td><td>1 (imm)</td><td>0</td><td>0</td><td>0 (ALU)</td><td>0</td><td>0</td></tr>
+</table>
+
+<h2>5. Common Pitfalls & How They Look</h2>
+
+<div class="callout-warning">
+  <div class="callout-title">Pitfall 1: Modifying x0</div>
+  <p><strong>Symptom:</strong> Loops never terminate, function returns go wild, calculations drift upward.</p>
+  <p><strong>Cause:</strong> Executing <code>addi x0, x0, 1</code> or similar updates <code>regs[0]</code>.</p>
+  <p><strong>Fix:</strong> Enforce <code>if (rd != 0) regs[rd] = val;</code> or unconditionally reset <code>regs[0] = 0;</code> at end of cycle.</p>
+</div>
+
+<div class="callout-warning">
+  <div class="callout-title">Pitfall 2: Logical vs Arithmetic Shift Right</div>
+  <p><strong>Symptom:</strong> Negative numbers shifted right become huge positive values.</p>
+  <p><strong>Cause:</strong> Using unsigned types for <code>sra</code>. In C, shifting an <code>int32_t</code> right performs sign-propagation (arithmetic shift), while shifting <code>uint32_t</code> zero-fills (logical shift).</p>
+</div>
+
+<div class="callout-warning">
+  <div class="callout-title">Pitfall 3: JALR Target Alignment</div>
+  <p><strong>Symptom:</strong> Misaligned instruction fetches or crashes on function returns.</p>
+  <p><strong>Cause:</strong> Forgetting that the RISC-V specification dictates bit 0 of the target in <code>JALR</code> is cleared: <code>target = (rdata1 + imm) & ~1;</code></p>
+</div>
+
+<h2>6. Systematic Debugging Matrix</h2>
+<table>
+  <tr><th>Observed Symptom</th><th>Likely Cause</th><th>Diagnostic Action</th></tr>
+  <tr><td>Program hangs in loop</td><td>Branch condition comparison inverted or signed/unsigned mixup (<code>BLT</code> vs <code>BLTU</code>).</td><td>Log <code>rdata1</code>, <code>rdata2</code>, and branch decision truth table.</td></tr>
+  <tr><td>Negative immediate becomes 4095</td><td>Missing arithmetic sign-extension on 12-bit immediate.</td><td>Check <code>(int32_t)inst >> 20</code> vs <code>(inst >> 20) & 0xFFF</code>.</td></tr>
+  <tr><td>Load instruction returns incorrect byte</td><td>Memory bus alignment / little-endian byte slicing error.</td><td>Dump 4 bytes of memory at target address in hex.</td></tr>
+  <tr><td>PC jumps to odd address</td><td>Branch immediate missing factor of 2 or bit 0 not cleared.</td><td>Verify that target PC is always 4-byte aligned (or 2-byte for RVC).</td></tr>
+</table>
+
+<h2>7. Architectural Glossary</h2>
+<ul>
+  <li><strong>ALU (Arithmetic Logic Unit):</strong> Hardware module executing bitwise, comparison, and arithmetic operations.</li>
+  <li><strong>Bus:</strong> Shared physical/logical path connecting CPU to memory and I/O peripherals.</li>
+  <li><strong>Control Hazard:</strong> Stalls or pipeline bubbles caused by unresolved branch conditions.</li>
+  <li><strong>Data Hazard:</strong> Read-After-Write (RAW) dependency when an instruction needs data not yet written back.</li>
+  <li><strong>Datapath:</strong> The collection of functional units (ALU, registers, multiplexers) that operate on data.</li>
+  <li><strong>MMIO:</strong> Memory-Mapped I/O, routing memory addresses (e.g. <code>0x10000000</code>) to device controllers.</li>
+  <li><strong>Sign Extension:</strong> Copying the sign bit (bit 31) into higher bits to preserve two's complement value in wider registers.</li>
+  <li><strong>x0:</strong> RISC-V constant zero register.</li>
+</ul>
+
+</body>
+</html>
