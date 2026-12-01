@@ -26,6 +26,15 @@ $(TEST_BIN): $(CORE_OBJS) tests/test_cpu.c | $(BUILD_DIR)
 
 test: $(SIM_BIN) $(TEST_BIN)
 	./$(TEST_BIN)
+	python3 -m py_compile tools/assembler.py interactive_sim.py
+	python3 tools/assembler.py tests/fibonacci.s $(BUILD_DIR)/fib_check.bin $(BUILD_DIR)/fib_check.hex
+	cmp $(BUILD_DIR)/fib_check.bin tests/fibonacci.bin
+	python3 tools/assembler.py tests/test_rv32im.s $(BUILD_DIR)/test_rv32im.bin $(BUILD_DIR)/test_rv32im.hex
+	./$(SIM_BIN) $(BUILD_DIR)/test_rv32im.bin
+	python3 tools/assembler.py tests/test_recursion.s $(BUILD_DIR)/test_recursion.bin $(BUILD_DIR)/test_recursion.hex
+	./$(SIM_BIN) $(BUILD_DIR)/test_recursion.bin
+	python3 tools/assembler.py tests/test_strings.s $(BUILD_DIR)/test_strings.bin $(BUILD_DIR)/test_strings.hex
+	./$(SIM_BIN) $(BUILD_DIR)/test_strings.bin
 	./$(SIM_BIN) --stats tests/fibonacci.bin
 
 clean:
