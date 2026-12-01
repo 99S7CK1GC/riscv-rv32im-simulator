@@ -1,0 +1,93 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{riscv_guide}[2026/12/01 RISC-V From Zero Guide Style]
+
+\RequirePackage[a4paper, margin=2.1cm, headheight=14pt]{geometry}
+\RequirePackage[T1]{fontenc}
+\RequirePackage[utf8]{inputenc}
+\RequirePackage{lmodern}
+\RequirePackage{amsmath, amssymb}
+\RequirePackage{booktabs}
+\RequirePackage{array}
+\RequirePackage{xcolor}
+\RequirePackage{tcolorbox}
+\tcbuselibrary{skins, breakable}
+\RequirePackage{listings}
+\RequirePackage{fancyhdr}
+\RequirePackage{hyperref}
+\RequirePackage{enumitem}
+
+\definecolor{rvnavy}{HTML}{12263A}
+\definecolor{rvteal}{HTML}{0E7C7B}
+\definecolor{rvslate}{HTML}{4A5568}
+\definecolor{rvbg}{HTML}{F7FAFC}
+\definecolor{rvwarn}{HTML}{B45309}
+\definecolor{rvcodebg}{HTML}{F1F5F9}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=rvteal,
+    urlcolor=rvnavy,
+    citecolor=rvnavy
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\small\textcolor{rvslate}{RISC-V From Absolute Zero --- Simulator Lab Series}}
+\rhead{\small\textcolor{rvslate}{\leftmark}}
+\cfoot{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\lstdefinelanguage{riscv}{
+    morekeywords={add,sub,sll,slt,sltu,xor,srl,sra,or,and,
+                  addi,slti,sltiu,xori,ori,andi,slli,srli,srai,
+                  lb,lh,lw,lbu,lhu,sb,sh,sw,
+                  beq,bne,blt,bge,bltu,bgeu,
+                  jal,jalr,lui,auipc,ecall,ebreak,mret,wfi,fence,
+                  mul,mulh,mulhsu,mulhu,div,divu,rem,remu,
+                  csrrw,csrrs,csrrc,csrrwi,csrrsi,csrrci,csrr,csrw,
+                  li,la,mv,nop,j,jr,ret,call,beqz,bnez,bltz,bgez,bgt,ble},
+    morecomment=[l]{\#},
+    morestring=[b]"
+}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    backgroundcolor=\color{rvcodebg},
+    frame=single,
+    rulecolor=\color{rvslate!35},
+    breaklines=true,
+    keywordstyle=\color{rvnavy}\bfseries,
+    commentstyle=\color{rvslate}\itshape,
+    stringstyle=\color{rvteal},
+    xleftmargin=6pt,
+    xrightmargin=6pt,
+    aboveskip=8pt,
+    belowskip=8pt
+}
+
+\newtcolorbox{labbox}[1]{
+    enhanced,
+    breakable,
+    colback=rvbg,
+    colframe=rvteal,
+    fonttitle=\bfseries,
+    title={Simulator Lab: #1}
+}
+
+\newtcolorbox{keybox}[1]{
+    enhanced,
+    breakable,
+    colback=white,
+    colframe=rvnavy,
+    fonttitle=\bfseries,
+    title={#1}
+}
+
+\newtcolorbox{pitfallbox}[1]{
+    enhanced,
+    breakable,
+    colback=rvwarn!6,
+    colframe=rvwarn,
+    fonttitle=\bfseries,
+    title={Common Pitfall: #1}
+}

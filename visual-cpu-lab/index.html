@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Visual CPU Lab — 8-Bit &amp; RISC-V RV32IM Internals</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">CPU</span>
+      <div>
+        <h1>Visual CPU Internals Lab</h1>
+        <p class="subtitle">Watch registers, buses, MUXes, ALU bits, and memory move cycle-by-cycle</p>
+      </div>
+    </div>
+
+    <div class="mode-switch" role="tablist" aria-label="CPU Architecture Mode">
+      <button id="btn-mode-8" class="tab-btn active" type="button">8-Bit Full CPU</button>
+      <button id="btn-mode-32" class="tab-btn" type="button">RISC-V RV32IM (.hex)</button>
+    </div>
+
+    <div class="transport">
+      <button id="btn-micro" class="btn btn-accent" type="button" title="Execute 1 datapath stage (T1..T5)">Micro-Step</button>
+      <button id="btn-step" class="btn" type="button" title="Execute 1 complete instruction (5 stages)">Step Inst</button>
+      <button id="btn-run" class="btn" type="button">Run</button>
+      <button id="btn-reset" class="btn btn-ghost" type="button">Reset</button>
+      <label class="speed-wrap">
+        <span>Speed</span>
+        <input id="speed-slider" type="range" min="1" max="20" value="4" />
+      </label>
+    </div>
+  </header>
+
+  <section class="status-strip" aria-live="polite">
+    <div class="phase-pills">
+      <span class="pill" data-phase="0">T1 FETCH</span>
+      <span class="pill" data-phase="1">T2 DECODE</span>
+      <span class="pill" data-phase="2">T3 EXECUTE</span>
+      <span class="pill" data-phase="3">T4 MEMORY</span>
+      <span class="pill" data-phase="4">T5 WRITEBACK</span>
+    </div>
+    <div class="counters">
+      <span>Cycle: <strong id="stat-cycle">0</strong></span>
+      <span>PC: <strong id="stat-pc">0x00</strong></span>
+      <span>Inst: <strong id="stat-asm">idle</strong></span>
+    </div>
+  </section>
+
+  <main class="layout">
+    <!-- LEFT: Program Editor & Presets -->
+    <aside class="panel editor-panel">
+      <div class="panel-head">
+        <h2 id="editor-title">8-Bit Assembly</h2>
+        <select id="preset-select" aria-label="Program Preset"></select>
+      </div>
+      <textarea id="code-editor" spellcheck="false" aria-label="Assembly or Hex Input"></textarea>
+      <div class="editor-actions">
+        <button id="btn-load" class="btn btn-accent" type="button">Assemble &amp; Load</button>
+        <label class="btn btn-ghost file-btn">
+          Load .hex
+          <input id="file-hex" type="file" accept=".hex,.txt" hidden />
+        </label>
+      </div>
+      <div id="asm-error" class="error-box hidden"></div>
+
+      <div class="subpanel">
+        <h3>MMIO Output</h3>
+        <div class="mmio-row">
+          <div class="led-box">
+            <span class="label">LED (0xF0 / TX)</span>
+            <strong id="led-dec">0</strong>
+            <small id="led-hex">0x00 · 00000000</small>
+          </div>
+          <div class="uart-box">
+            <span class="label">UART Console (0xF1 / 0x10000000)</span>
+            <pre id="uart-out">(empty)</pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="subpanel">
+        <h3>8-Bit ISA Quick Reference</h3>
+        <pre class="isa-ref">LDI Rd, imm8      ADDI Rd, Rs, imm6
+ADD/SUB/AND/OR/XOR/SHL/SHR Rd, Rs1, Rs2
+CMP Rs1, Rs2      LD/ST R, off(Rs)
+JMP/JZ/JNZ/JC/JN/CALL addr   RET   HLT
+MMIO: 0xF0 = LED, 0xF1 = UART char</pre>
+      </div>
+    </aside>
+
+    <!-- CENTER: Interactive SVG CPU Schematic -->
+    <section class="panel schematic-panel">
+      <div class="panel-head">
+        <h2>Internal Datapath Schematic</h2>
+        <span id="phase-explain" class="explain-badge">Press Micro-Step to begin T1 FETCH</span>
+      </div>
+
+      <div class="svg-wrap">
+        <svg id="cpu-svg" viewBox="0 0 980 540" role="img" aria-label="CPU Internal Datapath Diagram">
+          <defs>
+            <marker id="arrow-dim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+            <marker id="arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#F59E0B" />
+            </marker>
+            <marker id="arrow-ctrl" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#10B981" />
+            </marker>
+          </defs>
+
+          <!-- BUS WIRES -->
+          <!-- PC -> IMEM/RAM -->
+          <path id="wire-pc-imem" class="wire" d="M 110 210 L 155 210" marker-end="url(#arrow-dim)" />
+          <!-- PC + 4 / Next PC loop -->
+          <path id="wire-pc-next" class="wire" d="M 65 170 L 65 55 L 705 55 L 705 90" marker-end="url(#arrow-dim)" />
+          <!-- IMEM -> IR -->
+          <path id="wire-imem-ir" class="wire" d="M 275 210 L 315 210" marker-end="url(#arrow-dim)" />
+          <!-- IR -> Control Unit -->
+          <path id="wire-ir-ctrl" class="wire ctrl-wire" d="M 370 170 L 370 128" marker-end="url(#arrow-dim)" />
+          <!-- IR -> Reg File -->
+          <path id="wire-ir-reg" class="wire" d="M 425 200 L 470 200" marker-end="url(#arrow-dim)" />
+          <!-- IR -> Imm Gen -> MUX -->
+          <path id="wire-ir-imm" class="wire" d="M 370 250 L 370 355 L 555 355" marker-end="url(#arrow-dim)" />
+          <!-- Reg File Bus A -> ALU -->
+          <path id="wire-reg-aluA" class="wire" d="M 615 190 L 665 190" marker-end="url(#arrow-dim)" />
+          <!-- Reg File Bus B -> ALUSrc MUX -->
+          <path id="wire-reg-mux" class="wire" d="M 595 250 L 595 315" marker-end="url(#arrow-dim)" />
+          <!-- Reg File Bus B -> Data RAM (Store) -->
+          <path id="wire-reg-memW" class="wire" d="M 615 235 L 765 235 L 765 365" marker-end="url(#arrow-dim)" />
+          <!-- ALUSrc MUX -> ALU B -->
+          <path id="wire-mux-aluB" class="wire" d="M 625 335 L 650 335 L 650 245 L 665 245" marker-end="url(#arrow-dim)" />
+          <!-- ALU -> Data RAM Addr -->
+          <path id="wire-alu-mem" class="wire" d="M 730 265 L 730 365" marker-end="url(#arrow-dim)" />
+          <!-- ALU -> MemToReg MUX -->
+          <path id="wire-alu-wb" class="wire" d="M 780 218 L 885 218 L 885 268" marker-end="url(#arrow-dim)" />
+          <!-- Data RAM -> MemToReg MUX -->
+          <path id="wire-mem-wb" class="wire" d="M 830 410 L 885 410 L 885 322" marker-end="url(#arrow-dim)" />
+          <!-- MemToReg MUX -> Reg File WB -->
+          <path id="wire-wb-reg" class="wire" d="M 915 295 L 945 295 L 945 495 L 535 495 L 535 250" marker-end="url(#arrow-dim)" />
+
+          <!-- HARDWARE BLOCKS -->
+          <!-- PC -->
+          <g id="blk-pc" class="blk">
+            <rect x="25" y="170" width="85" height="80" rx="6" />
+            <text x="67" y="192" class="blk-title">PC</text>
+            <text id="svg-pc-val" x="67" y="218" class="blk-val">0x00</text>
+            <text id="svg-nextpc-val" x="67" y="238" class="blk-sub">next: 0x02</text>
+          </g>
+
+          <!-- Instruction Memory -->
+          <g id="blk-imem" class="blk">
+            <rect x="155" y="160" width="120" height="100" rx="6" />
+            <text x="215" y="185" class="blk-title">Inst Fetch</text>
+            <text id="svg-mar-val" x="215" y="208" class="blk-sub">MAR: 0x00</text>
+            <text id="svg-imem-val" x="215" y="232" class="blk-val">0x0000</text>
+          </g>
+
+          <!-- IR -->
+          <g id="blk-ir" class="blk">
+            <rect x="315" y="170" width="110" height="80" rx="6" />
+            <text x="370" y="192" class="blk-title">IR</text>
+            <text id="svg-ir-val" x="370" y="216" class="blk-val">0x0000</text>
+            <text id="svg-asm-val" x="370" y="238" class="blk-sub">idle</text>
+          </g>
+
+          <!-- Control Unit -->
+          <g id="blk-ctrl" class="blk">
+            <rect x="295" y="42" width="150" height="86" rx="6" />
+            <text x="370" y="63" class="blk-title">Control Unit</text>
+            <text id="svg-ctrl-1" x="370" y="84" class="blk-sub">RegW:0 ALUSrc:0</text>
+            <text id="svg-ctrl-2" x="370" y="102" class="blk-sub">MemR:0 MemW:0</text>
+            <text id="svg-ctrl-3" x="370" y="119" class="blk-sub">Op:ADD Br:0</text>
+          </g>
+
+          <!-- Branch / Next PC Box -->
+          <g id="blk-br" class="blk">
+            <rect x="655" y="90" width="115" height="60" rx="6" />
+            <text x="712" y="113" class="blk-title">PC / Branch</text>
+            <text id="svg-br-val" x="712" y="135" class="blk-sub">seq (+2)</text>
+          </g>
+
+          <!-- Register File -->
+          <g id="blk-regs" class="blk">
+            <rect x="470" y="155" width="145" height="95" rx="6" />
+            <text x="542" y="176" class="blk-title">Register File</text>
+            <text id="svg-reg-a" x="542" y="198" class="blk-sub">A: R0 = 0x00</text>
+            <text id="svg-reg-b" x="542" y="216" class="blk-sub">B: R0 = 0x00</text>
+            <text id="svg-reg-wb" x="542" y="236" class="blk-sub">WB: -</text>
+          </g>
+
+          <!-- Immediate Sign-Extender -->
+          <g id="blk-imm" class="blk">
+            <rect x="315" y="330" width="110" height="52" rx="6" />
+            <text x="370" y="350" class="blk-title">Imm / Ext</text>
+            <text id="svg-imm-val" x="370" y="370" class="blk-val">0</text>
+          </g>
+
+          <!-- ALUSrc MUX -->
+          <g id="blk-mux-alu" class="blk">
+            <polygon points="560,305 625,318 625,356 560,370" />
+            <text x="592" y="333" class="blk-title">MUX</text>
+            <text id="svg-mux-alu" x="592" y="352" class="blk-sub">rs2</text>
+          </g>
+
+          <!-- ALU -->
+          <g id="blk-alu" class="blk">
+            <polygon points="665,165 780,192 780,246 665,272 665,230 682,218 665,206" />
+            <text x="728" y="205" class="blk-title">ALU</text>
+            <text id="svg-alu-op" x="728" y="224" class="blk-sub">ADD</text>
+            <text id="svg-alu-out" x="728" y="244" class="blk-val">0x00</text>
+          </g>
+
+          <!-- Data Memory / MMIO -->
+          <g id="blk-dmem" class="blk">
+            <rect x="690" y="365" width="140" height="90" rx="6" />
+            <text x="760" y="388" class="blk-title">Data RAM / MMIO</text>
+            <text id="svg-dmem-addr" x="760" y="412" class="blk-sub">Addr: -</text>
+            <text id="svg-dmem-val" x="760" y="434" class="blk-val">Data: -</text>
+          </g>
+
+          <!-- MemToReg MUX -->
+          <g id="blk-mux-wb" class="blk">
+            <polygon points="860,268 915,279 915,311 860,322" />
+            <text x="887" y="291" class="blk-title">WB</text>
+            <text id="svg-mux-wb" x="887" y="308" class="blk-sub">ALU</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- Bit-Level ALU Breakdown -->
+      <div class="alu-detail">
+        <div class="alu-cell">
+          <span class="label">ALU Input A</span>
+          <strong id="alu-a-hex">0x00 (0)</strong>
+          <code id="alu-a-bin">00000000</code>
+        </div>
+        <div class="alu-op-badge" id="alu-op-badge">ADD</div>
+        <div class="alu-cell">
+          <span class="label">ALU Input B</span>
+          <strong id="alu-b-hex">0x00 (0)</strong>
+          <code id="alu-b-bin">00000000</code>
+        </div>
+        <div class="alu-op-badge">=</div>
+        <div class="alu-cell">
+          <span class="label">ALU Output</span>
+          <strong id="alu-out-hex">0x00 (0)</strong>
+          <code id="alu-out-bin">00000000</code>
+        </div>
+        <div class="flags-box" id="flags-box">
+          <span class="flag" id="flag-Z">Z:0</span>
+          <span class="flag" id="flag-C">C:0</span>
+          <span class="flag" id="flag-N">N:0</span>
+          <span class="flag" id="flag-V">V:0</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT: Registers + Live RAM -->
+    <aside class="panel state-panel">
+      <div class="panel-head">
+        <h2>Registers</h2>
+        <span id="reg-note" class="muted">R0 hardwired 0 · SP=0xDF</span>
+      </div>
+      <div id="reg-grid" class="reg-grid"></div>
+
+      <div class="panel-head mem-head">
+        <h2>RAM Hex View</h2>
+        <span class="muted">PC = blue · RW = amber</span>
+      </div>
+      <div id="mem-grid" class="mem-grid"></div>
+    </aside>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

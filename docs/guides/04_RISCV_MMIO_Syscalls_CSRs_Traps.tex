@@ -1,0 +1,150 @@
+\documentclass[11pt]{article}
+\usepackage{riscv_guide}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    \vspace*{1.8cm}
+    {\Large\textcolor{rvteal}{\textbf{RISC-V FROM ABSOLUTE ZERO --- PART 4}}}\\[0.5cm]
+    {\Huge\textbf{\textcolor{rvnavy}{MMIO, Syscalls, CSRs, Traps \& ELF32 Binaries}}}\\[1.0cm]
+    {\large\textcolor{rvslate}{Bare-Metal Hardware Peripherals, Trap Handlers, Performance Counters \& Complete Cheat Sheet}}\\[2.0cm]
+    \begin{keybox}{Learning Objectives}
+        After completing Part 4 and running the labs, you will be able to:
+        \begin{itemize}[leftmargin=1.5em]
+            \item Talk directly to Memory-Mapped I/O peripherals (UART TX/RX, Halt register, CLINT \texttt{mtime}).
+            \item Use standard simulator \texttt{ecall} syscalls (\texttt{a7 = 1, 4, 11, 64, 10, 93}).
+            \item Read/write Control and Status Registers (\texttt{Zicsr}) and write a working \texttt{mtvec}/\texttt{mepc}/\texttt{mcause}/\texttt{mret} trap handler.
+            \item Load compiled \texttt{RV32} \texttt{ELF32} binaries and read the RV32IM instruction reference sheet.
+        \end{itemize}
+    \end{keybox}
+    \vfill
+    {\small Repository: \texttt{99S7CK1GC/riscv-rv32im-simulator}}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+\section{Simulator Memory Map \& MMIO Peripherals}
+Memory-Mapped I/O (MMIO) means hardware peripherals sit at ordinary memory addresses on the system bus (\texttt{src/bus.c}):
+
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Address} & \textbf{Device} & \textbf{Behavior} \\
+\midrule
+\texttt{0x00000000 -- 0x000FFFFF} & Main RAM (1\,MiB) & Code, \texttt{.data}, and stack (\texttt{sp} starts at \texttt{0x00100000}) \\
+\texttt{0x0200BFF8 / 0x0200BFFC} & CLINT \texttt{mtime} & Read-only low/high 32 bits of cycle counter \\
+\texttt{0x10000000} & \texttt{UART\_TX\_ADDR} & Write low byte (via \texttt{sb/sh/sw}) to print character \\
+\texttt{0x10000004} & \texttt{UART\_RX\_ADDR} & Read next queued input byte (\texttt{-1} if empty) \\
+\texttt{0x10000008} & \texttt{SIM\_HALT\_ADDR} & Write exit code to halt simulation immediately \\
+\texttt{0x1000000C} & \texttt{UART\_STATUS\_ADDR} & Bit 0 = RX ready, Bit 1 = TX ready \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{\texttt{ecall} Syscalls vs.\ Trap Handlers}
+When the CPU executes \texttt{ecall} (\texttt{0x00000073}):
+\begin{itemize}
+    \item If \texttt{mtvec == 0} (default): the simulator handles ABI syscalls according to \texttt{a7}:
+    \begin{center}
+    \small
+    \begin{tabular}{@{}llll@{}}
+    \toprule
+    \textbf{\texttt{a7}} & \textbf{Action} & \textbf{Arguments} & \textbf{Notes} \\
+    \midrule
+    \texttt{1} & \texttt{print\_int} & \texttt{a0} (signed 32-bit) & Prints decimal integer \\
+    \texttt{4} & \texttt{print\_string} & \texttt{a0} (RAM address) & Prints NUL-terminated string \\
+    \texttt{11} & \texttt{print\_char} & \texttt{a0} (low 8 bits) & Prints single ASCII character \\
+    \texttt{64} & Linux \texttt{write} & \texttt{a0=fd, a1=buf, a2=len} & Returns bytes written in \texttt{a0} \\
+    \texttt{10 / 93 / 0} & Exit & \texttt{a0} (for \texttt{93}) & Halts with exit status \\
+    \bottomrule
+    \end{tabular}
+    \end{center}
+    \item If \texttt{mtvec != 0}: \texttt{ecall} (or an illegal instruction / misaligned access under \texttt{--strict-align}) \textbf{traps} to machine mode: sets \texttt{mepc = PC}, \texttt{mcause = cause}, \texttt{mtval = detail}, and jumps to \texttt{mtvec}. Your handler finishes with \texttt{mret}.
+\end{itemize}
+
+\section{Control and Status Registers (\texttt{Zicsr})}
+Use \texttt{csrr rd, csr}, \texttt{csrw csr, rs1}, or \texttt{csrrw/csrrs/csrrc}:
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{CSR} & \textbf{Address} & \textbf{Purpose} \\
+\midrule
+\texttt{mstatus} / \texttt{misa} & \texttt{0x300} / \texttt{0x301} & Machine status / ISA extensions (\texttt{0x40001100} = RV32IM) \\
+\texttt{mtvec} / \texttt{mscratch} & \texttt{0x305} / \texttt{0x340} & Trap vector base address / scratch register \\
+\texttt{mepc} / \texttt{mcause} / \texttt{mtval} & \texttt{0x341}--\texttt{0x343} & Faulting PC, trap cause code, bad address/inst \\
+\texttt{cycle} / \texttt{instret} & \texttt{0xC00} / \texttt{0xC02} & Read-only cycle and retired instruction counters \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{labbox}{4.1 --- Write a Real Trap Handler \& Measure Cycles}
+Save as \texttt{trap\_lab.s}, assemble, and run with \texttt{--trace}:
+\begin{lstlisting}[language=riscv]
+.text
+main:
+    la   t0, trap_handler
+    csrw mtvec, t0        # install trap handler
+    csrr s0, cycle        # start cycle count
+    ecall                 # synchronous trap (mcause = 11)
+    csrr s1, cycle        # end cycle count
+    sub  a0, s1, s0       # cycles spent in trap + ecall
+    lui  s2, 0x10000
+    sw   zero, 8(s2)      # write SIM_HALT_ADDR (0x10000008) -> exit 0
+
+trap_handler:
+    csrr t0, mepc         # address of faulting ecall
+    addi t0, t0, 4        # advance past ecall
+    csrw mepc, t0
+    mret                  # return to main
+\end{lstlisting}
+\begin{lstlisting}[language=bash]
+python3 tools/assembler.py trap_lab.s build/trap_lab.bin build/trap_lab.hex
+./build/riscv-sim -t -r -s build/trap_lab.bin
+\end{lstlisting}
+Check \texttt{Traps: 1} in stats and inspect \texttt{s0}, \texttt{s1}, and \texttt{a0} in the register dump!
+\end{labbox}
+
+\section{Loading Real \texttt{ELF32} Binaries}
+If you compile C code with a RISC-V GCC toolchain (\texttt{riscv32-unknown-elf-gcc -march=rv32im -mabi=ilp32}), \texttt{./build/riscv-sim program.elf} auto-detects the \texttt{0x7F ELF} header, loads every \texttt{PT\_LOAD} segment, and jumps straight to \texttt{e\_entry}. See \texttt{test\_elf32\_loader()} in \texttt{tests/test\_cpu.c} for an exact byte-level example.
+
+\appendix
+\section{RV32IM + Zicsr Quick Reference Cheat Sheet}
+\begin{center}
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Category} & \textbf{Mnemonics} & \textbf{Format} & \textbf{Key Note} \\
+\midrule
+ALU (Reg) & \texttt{add, sub, sll, slt, sltu, xor, srl, sra, or, and} & R & \texttt{sub/sra} have \texttt{funct7=0x20} \\
+ALU (Imm) & \texttt{addi, slti, sltiu, xori, ori, andi, slli, srli, srai} & I & 12-bit signed imm; 5-bit shamt \\
+RV32M & \texttt{mul, mulh, mulhsu, mulhu, div, divu, rem, remu} & R & \texttt{funct7=0x01}; div-by-0 never traps \\
+Loads & \texttt{lb, lh, lw, lbu, lhu} & I & \texttt{lb/lh} sign-extend; \texttt{lbu/lhu} zero-extend \\
+Stores & \texttt{sb, sh, sw} & S & Writes low 8/16/32 bits of \texttt{rs2} \\
+Branches & \texttt{beq, bne, blt, bge, bltu, bgeu} & B & Target = \texttt{PC + sext(imm13)} \\
+Jumps & \texttt{jal, jalr} & J / I & \texttt{jalr} clears bit 0 of target \\
+Upper Imm & \texttt{lui, auipc} & U & Upper 20 bits (\texttt{auipc} adds \texttt{PC}) \\
+System / CSR & \texttt{ecall, ebreak, mret, fence, csrrw/s/c, csrrwi/si/ci} & I / Sys & \texttt{opcode = 0x73} \\
+Pseudo & \texttt{nop, mv, not, neg, li, la, j, jr, ret, call, beqz, bnez} & --- & Expanded by \texttt{assembler.py} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Exercises (With Worked Solutions)}
+\begin{enumerate}
+    \item Why did \texttt{trap\_lab.s} use \texttt{SIM\_HALT\_ADDR} (\texttt{0x10000008}) to exit after setting \texttt{mtvec}, instead of \texttt{ecall} with \texttt{a7=93}?
+    \item In \texttt{trap\_handler}, what happens if you forget \texttt{addi t0, t0, 4} before \texttt{mret}?
+    \item What is the \texttt{mcause} value for an illegal instruction vs.\ an \texttt{ecall} in our simulator (\texttt{include/cpu.h})?
+\end{enumerate}
+
+\subsection*{Worked Solutions}
+\begin{enumerate}
+    \item When \texttt{mtvec != 0}, every \texttt{ecall} vectors to \texttt{trap\_handler} instead of the syscall emulator. Writing \texttt{SIM\_HALT\_ADDR} halts directly via MMIO (or you could clear \texttt{csrw mtvec, zero} first).
+    \item \texttt{mret} jumps back to \texttt{mepc} (the exact \texttt{ecall} instruction), triggering an infinite trap loop!
+    \item \texttt{CAUSE\_ILLEGAL\_INST = 2}, \texttt{CAUSE\_ECALL\_MMODE = 11}.
+\end{enumerate}
+
+\end{document}

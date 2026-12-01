@@ -1,0 +1,122 @@
+\documentclass[11pt]{article}
+\usepackage{riscv_guide}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    \vspace*{1.8cm}
+    {\Large\textcolor{rvteal}{\textbf{RISC-V FROM ABSOLUTE ZERO --- PART 3}}}\\[0.5cm]
+    {\Huge\textbf{\textcolor{rvnavy}{Memory, Pointers, the Stack \& Function Calls}}}\\[1.0cm]
+    {\large\textcolor{rvslate}{Load/Store Architecture, \texttt{.data} Sections, Calling Convention, and GDB-Style Debugging}}\\[2.0cm]
+    \begin{keybox}{Learning Objectives}
+        After completing Part 3 and running the labs, you will be able to:
+        \begin{itemize}[leftmargin=1.5em]
+            \item Explain RISC-V's Load/Store model and choose correctly between \texttt{lb}/\texttt{lbu}, \texttt{lh}/\texttt{lhu}, \texttt{lw}, and \texttt{sb}/\texttt{sh}/\texttt{sw}.
+            \item Store arrays and strings in \texttt{.data} and load their addresses with \texttt{la} (\texttt{auipc + addi}).
+            \item Manage stack frames using \texttt{sp}, save return addresses in \texttt{ra}, and write recursive functions.
+            \item Inspect live stack memory and breakpoints using \texttt{./build/riscv-sim --debug}.
+        \end{itemize}
+    \end{keybox}
+    \vfill
+    {\small Repository: \texttt{99S7CK1GC/riscv-rv32im-simulator}}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+\section{Load/Store Architecture}
+RISC-V arithmetic instructions (\texttt{add}, \texttt{sub}, \texttt{mul}...) \textbf{never} touch RAM directly. To operate on data in memory you always: (1) load from RAM into a register, (2) compute in registers, and (3) store back to RAM.
+
+\begin{center}
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Instruction} & \textbf{Width} & \textbf{Upper Bits on Load} & \textbf{Example} \\
+\midrule
+\texttt{lb rd, off(rs1)} & 8-bit & Sign-extended & \texttt{0xFF} $\rightarrow$ \texttt{0xFFFFFFFF} ($-1$) \\
+\texttt{lbu rd, off(rs1)} & 8-bit & Zero-extended & \texttt{0xFF} $\rightarrow$ \texttt{0x000000FF} ($255$) \\
+\texttt{lh rd, off(rs1)} & 16-bit & Sign-extended & \texttt{0xFFF1} $\rightarrow$ \texttt{0xFFFFFFF1} ($-15$) \\
+\texttt{lhu rd, off(rs1)} & 16-bit & Zero-extended & \texttt{0xFFF1} $\rightarrow$ \texttt{0x0000FFF1} ($65521$) \\
+\texttt{lw rd, off(rs1)} & 32-bit & Full word & 4 little-endian bytes \\
+\texttt{sb / sh / sw rs2, off(rs1)} & 8 / 16 / 32 & Stores low bits of \texttt{rs2} & \texttt{sw ra, 8(sp)} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Alignment rule:} Always keep 16-bit accesses even-aligned and 32-bit accesses 4-byte aligned. Test alignment safety in our simulator with \texttt{./build/riscv-sim --strict-align}.
+
+\section{Sections, Strings, and \texttt{la} Addressing}
+Our assembler (\texttt{tools/assembler.py}) places \texttt{.text} (executable instructions) starting at \texttt{0x00000000} and aligns \texttt{.data} immediately after it. Use \texttt{la rd, label} (expanded to \texttt{auipc + addi}) to obtain the address of any label in \texttt{.data}.
+
+\begin{labbox}{3.1 --- Inspecting Strings in Memory}
+Assemble and run \texttt{tests/test\_strings.s}, then inspect its \texttt{.data} section inside the debugger:
+\begin{lstlisting}[language=bash]
+python3 tools/assembler.py tests/test_strings.s build/test_strings.bin build/test_strings.hex
+./build/riscv-sim --debug build/test_strings.bin
+\end{lstlisting}
+At the debugger prompt, disassemble the start and examine RAM:
+\begin{lstlisting}
+(rv32 @ 0x00000000: ...) > dis 0 8
+(rv32 @ 0x00000000: ...) > x 20 80
+\end{lstlisting}
+You will see \texttt{auipc a0, ...} + \texttt{addi a0, a0, ...} and the ASCII bytes \texttt{"RISC-V RV32IM Simulator Ready!"} followed by \texttt{0x00} in RAM!
+\end{labbox}
+
+\section{The Stack and Function Calling Convention}
+In our simulator, \texttt{sp} (\texttt{x2}) starts at the top of RAM (\texttt{0x00100000}) and \textbf{grows downward} toward lower addresses:
+\begin{itemize}
+    \item \textbf{Calling a function:} \texttt{jal ra, fn} writes return address $\texttt{PC + 4}$ into \texttt{ra} (\texttt{x1}) and jumps to \texttt{fn}.
+    \item \textbf{Returning:} \texttt{ret} (alias for \texttt{jalr zero, 0(ra)}) jumps back to \texttt{ra}.
+    \item \textbf{Caller vs.\ Callee-saved:} A called function may freely overwrite \texttt{t0--t6} and \texttt{a0--a7}, so if it calls \emph{another} function (or itself recursively!), it \textbf{must save \texttt{ra}} (and any needed \texttt{a0}/\texttt{s*} registers) onto the stack first.
+\end{itemize}
+
+\begin{lstlisting}[language=riscv]
+# Standard 12-byte stack prologue / epilogue
+    addi sp, sp, -12     # allocate 3 words on stack
+    sw   ra, 8(sp)       # save return address
+    sw   a0, 4(sp)       # save argument n
+    ...
+    lw   ra, 8(sp)       # restore return address
+    addi sp, sp, 12      # free stack frame
+    ret
+\end{lstlisting}
+
+\begin{labbox}{3.2 --- Step Through Recursive \texttt{fib(10)} Stack Frames}
+Assemble \texttt{tests/test\_recursion.s} and debug it right at the recursive \texttt{fib} entry:
+\begin{lstlisting}[language=bash]
+python3 tools/assembler.py tests/test_recursion.s build/test_recursion.bin build/test_recursion.hex
+./build/riscv-sim --debug build/test_recursion.bin
+\end{lstlisting}
+Run \texttt{dis 0 12} to find the address of \texttt{fib}, set a breakpoint there (\texttt{b <addr>}), continue (\texttt{c}), and watch \texttt{sp} decrease by \texttt{12} each call while \texttt{x <sp> 32} reveals saved \texttt{ra} and \texttt{a0} values on the stack!
+\end{labbox}
+
+\section{Exercises (With Worked Solutions)}
+\begin{enumerate}
+    \item What happens if a non-leaf function forgets to save \texttt{ra} on the stack before calling a helper function?
+    \item Suppose \texttt{sp = 0x00100000}. After \texttt{addi sp, sp, -16} and \texttt{sw ra, 12(sp)}, at which exact byte addresses are the 4 bytes of \texttt{ra} stored?
+    \item Write a function \texttt{sum\_array(a0=ptr, a1=len)} using \texttt{lw} that returns the sum of an integer array in \texttt{a0}.
+\end{enumerate}
+
+\subsection*{Worked Solutions}
+\begin{enumerate}
+    \item The inner \texttt{jal ra, helper} overwrites \texttt{ra} with the inner return address. When the outer function runs \texttt{ret}, it jumps back to itself in an infinite loop!
+    \item \texttt{sp} becomes \texttt{0x000FFFF0}. \texttt{12(sp)} is \texttt{0x000FFFFC}, so the 4 bytes of \texttt{ra} occupy \texttt{0x000FFFFC..0x000FFFFF}.
+    \item
+\begin{lstlisting}[language=riscv]
+sum_array:
+    addi t0, zero, 0      # acc = 0
+sum_loop:
+    beq  a1, zero, sum_done
+    lw   t1, 0(a0)
+    add  t0, t0, t1
+    addi a0, a0, 4        # next 32-bit word
+    addi a1, a1, -1
+    j    sum_loop
+sum_done:
+    mv   a0, t0
+    ret
+\end{lstlisting}
+\end{enumerate}
+
+\end{document}

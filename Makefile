@@ -36,6 +36,7 @@ test: $(SIM_BIN) $(TEST_BIN)
 	python3 tools/assembler.py tests/test_strings.s $(BUILD_DIR)/test_strings.bin $(BUILD_DIR)/test_strings.hex
 	./$(SIM_BIN) $(BUILD_DIR)/test_strings.bin
 	./$(SIM_BIN) --stats tests/fibonacci.bin
+	node tests/test_visual_cpu.mjs
 
 clean:
 	rm -rf $(BUILD_DIR)

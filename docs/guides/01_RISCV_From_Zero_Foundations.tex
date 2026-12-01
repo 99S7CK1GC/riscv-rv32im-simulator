@@ -1,0 +1,158 @@
+\documentclass[11pt]{article}
+\usepackage{riscv_guide}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    \vspace*{1.8cm}
+    {\Large\textcolor{rvteal}{\textbf{RISC-V FROM ABSOLUTE ZERO --- PART 1}}}\\[0.5cm]
+    {\Huge\textbf{\textcolor{rvnavy}{Foundations, Number Systems, Registers \& Your First Program}}}\\[1.0cm]
+    {\large\textcolor{rvslate}{Hands-On Companion Guide Using \texttt{riscv-sim}, \texttt{assembler.py}, and \texttt{interactive\_sim.py}}}\\[2.0cm]
+    \begin{keybox}{Learning Objectives}
+        After completing Part 1 and running every simulator lab, you will be able to:
+        \begin{itemize}[leftmargin=1.5em]
+            \item Convert confidently between binary, hexadecimal, and signed 32-bit two's-complement integers.
+            \item Explain little-endian byte ordering and the Fetch--Decode--Execute cycle using the Program Counter (\texttt{PC}).
+            \item Read and write RISC-V's 32 general-purpose registers (\texttt{x0}--\texttt{x31}) using standard ABI names.
+            \item Write, assemble, trace, and verify your first RV32I assembly program inside the simulator.
+        \end{itemize}
+    \end{keybox}
+    \vfill
+    {\small Repository: \texttt{99S7CK1GC/riscv-rv32im-simulator}}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+\section{Prerequisites Check: What Happens Inside a CPU?}
+A processor has no intuition for C, Python, or English. At the hardware boundary it only sees:
+\begin{enumerate}
+    \item \textbf{Memory (RAM):} A flat array of bytes indexed by 32-bit addresses (\texttt{0x00000000} to \texttt{0x000FFFFF} in our 1\,MiB simulator).
+    \item \textbf{Registers:} 32 ultra-fast 32-bit storage slots inside the CPU core (\texttt{x0}--\texttt{x31}), plus the \textbf{Program Counter (\texttt{PC})}, which holds the address of the \emph{next} instruction to execute.
+    \item \textbf{The Clocked Loop:} Fetch a 32-bit word from \texttt{RAM[PC]}, decode its bits into control signals, compute in the ALU or access memory, write the result back, and advance \texttt{PC}.
+\end{enumerate}
+
+\section{Binary, Hexadecimal, and Two's Complement}
+Every RISC-V instruction and register in RV32 is \textbf{32 bits wide} (4 bytes). Writing 32 binary digits is error-prone, so engineers group every 4 bits into one \textbf{hexadecimal} digit (\texttt{0}--\texttt{9}, \texttt{A}--\texttt{F}):
+\[
+    \texttt{0x0000004F} = 4 \times 16 + 15 = 79_{10} \quad (\text{ASCII } \texttt{'O'})
+\]
+
+\subsection{Signed Integers: Two's Complement}
+How does a 32-bit register store negative numbers such as $-4$? In \textbf{two's complement}, the top bit (bit~31) has weight $-2^{31}$ instead of $+2^{31}$:
+\[
+    \text{Value}(b_{31}\dots b_0) = -b_{31}\cdot 2^{31} + \sum_{i=0}^{30} b_i 2^i
+\]
+A fast mechanical rule to negate any integer $x$ in binary is: \textbf{invert every bit and add 1} ($\texttt{-x = \textasciitilde x + 1}$):
+\[
+    +4 = \texttt{0x00000004} \;\xrightarrow{\text{invert}}\; \texttt{0xFFFFFFFB} \;\xrightarrow{+1}\; \texttt{0xFFFFFFFC} = -4
+\]
+\textbf{Sanity check:} $\texttt{0x00000004} + \texttt{0xFFFFFFFC} = \texttt{0x100000000} \equiv 0 \pmod{2^{32}}$.
+
+\subsection{Little-Endian Byte Order}
+In RISC-V RAM, a 32-bit word \texttt{0x12345678} stored at address \texttt{0x00} puts the \textbf{least significant byte} (\texttt{0x78}) at the lowest address:
+\begin{center}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Address & \texttt{0x00} & \texttt{0x01} & \texttt{0x02} & \texttt{0x03} \\
+\midrule
+Byte value & \texttt{0x78} & \texttt{0x56} & \texttt{0x34} & \texttt{0x12} \\
+\bottomrule
+\end{tabular}
+\end{center}
+Our simulator's \texttt{bus\_read32} in \texttt{src/bus.c} reconstructs the word with \texttt{b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)}.
+
+\section{The RISC-V Register File (\texttt{x0}--\texttt{x31})}
+RISC-V gives you 32 registers. Technically you can refer to them as \texttt{x0}--\texttt{x31}, but programmers use \textbf{ABI (Application Binary Interface) names} so functions agree on who uses which register:
+
+\begin{center}
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Register} & \textbf{ABI Name} & \textbf{Purpose} & \textbf{Preserved Across Calls?} \\
+\midrule
+\texttt{x0} & \texttt{zero} & Hardwired to constant \texttt{0} & Always 0 \\
+\texttt{x1} & \texttt{ra} & Return address & Caller-saved \\
+\texttt{x2} & \texttt{sp} & Stack pointer (init \texttt{0x00100000}) & Callee-saved \\
+\texttt{x5--x7, x28--x31} & \texttt{t0--t6} & Temporary scratch registers & Caller-saved \\
+\texttt{x8--x9, x18--x27} & \texttt{s0--s11} & Saved registers (\texttt{s0} = \texttt{fp}) & Callee-saved \\
+\texttt{x10--x17} & \texttt{a0--a7} & Arguments / return values / syscall ID (\texttt{a7}) & Caller-saved \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{pitfallbox}{Writing to \texttt{x0} (\texttt{zero})}
+Any instruction with destination \texttt{rd = zero} executes its ALU operation normally, then discards the write-back. In \texttt{src/cpu.c}, \texttt{cpu->regs[0] = 0;} is strictly enforced after every instruction. You can verify what breaks when \texttt{x0} is writable using \texttt{python3 interactive\_sim.py --bug}!
+\end{pitfallbox}
+
+\section{Simulator Setup \& Your First Program}
+\subsection{Step 1: Build the C Simulator}
+\begin{lstlisting}[language=bash]
+make all     # builds ./build/riscv-sim
+make test    # verifies all C and assembly tests
+\end{lstlisting}
+
+\begin{labbox}{1.1 --- Trace the Built-In Fibonacci Program}
+Run the pre-built Fibonacci program with full cycle tracing and register dump:
+\begin{lstlisting}[language=bash]
+./build/riscv-sim -t -r -s tests/fibonacci.bin
+\end{lstlisting}
+\textbf{What to observe:}
+\begin{itemize}[leftmargin=1.5em]
+    \item Look at \texttt{PC}: it increments by \texttt{4} on normal instructions (\texttt{0x00}, \texttt{0x04}, \texttt{0x08}...), and jumps backward when \texttt{beq zero, zero, 0x10} executes.
+    \item Look at \texttt{t0} (\texttt{x5}): after 7 iterations it reaches \texttt{0x0000000D} ($13_{10} = \text{fib}(7)$).
+    \item Look at the stats: \texttt{Cycles: 55}, \texttt{Instructions: 55 (CPI: 1.00)}.
+\end{itemize}
+\end{labbox}
+
+\begin{labbox}{1.2 --- Write, Assemble, and Run Your First Program}
+Save the following as \texttt{lab1.s}:
+\begin{lstlisting}[language=riscv]
+# lab1.s: Compute (15 + 27) - 5 and print it
+.text
+main:
+    addi t0, zero, 15     # t0 = 15
+    addi t1, zero, 27     # t1 = 27
+    add  t2, t0, t1       # t2 = 42
+    addi a0, t2, -5       # a0 = 37
+    addi a7, zero, 1      # syscall 1 = print signed int in a0
+    ecall
+    addi a0, zero, 10     # ASCII '\n'
+    addi a7, zero, 11     # syscall 11 = print char in a0
+    ecall
+    addi a0, zero, 0      # exit status 0
+    addi a7, zero, 93     # syscall 93 = exit
+    ecall
+\end{lstlisting}
+Assemble and trace it:
+\begin{lstlisting}[language=bash]
+python3 tools/assembler.py lab1.s build/lab1.bin build/lab1.hex
+./build/riscv-sim -t -r build/lab1.bin
+\end{lstlisting}
+Expected output: \texttt{37} printed to stdout, \texttt{x10(a0)} ends at \texttt{00000000}, and \texttt{x07(t2)} holds \texttt{0000002A} ($42_{10}$).
+\end{labbox}
+
+\begin{labbox}{1.3 --- Predict-the-Next-State Interactive Quiz}
+Run the educational TUI on your assembled program:
+\begin{lstlisting}[language=bash]
+python3 interactive_sim.py --predict build/lab1.bin
+\end{lstlisting}
+Try to predict every register value in hex or decimal before pressing Enter!
+\end{labbox}
+
+\section{Exercises (With Worked Solutions)}
+\begin{enumerate}
+    \item \textbf{Two's Complement:} Convert $-12$ to 8-digit hexadecimal. What happens if you encode \texttt{addi a0, zero, -12}?
+    \item \textbf{Register Invariant:} What will \texttt{t0} equal after executing \texttt{addi zero, zero, 99} followed by \texttt{add t0, zero, zero}?
+    \item \textbf{Little-Endian:} If \texttt{build/lab1.hex} starts with \texttt{00F00293}, what 4 bytes appear at RAM addresses \texttt{0x00..0x03}?
+\end{enumerate}
+
+\subsection*{Worked Solutions}
+\begin{enumerate}
+    \item $+12 = \texttt{0x0000000C}$. Invert bits: \texttt{0xFFFFFFF3}. Add 1: \texttt{0xFFFFFFF4}. In \texttt{addi}, the 12-bit immediate is \texttt{0xFF4}, which the decoder sign-extends back to \texttt{0xFFFFFFF4} ($-12$).
+    \item \texttt{t0 == 0}. Writes to \texttt{zero} (\texttt{x0}) are discarded.
+    \item Least-significant byte first: \texttt{0x93, 0x02, 0xF0, 0x00} at addresses \texttt{0x00, 0x01, 0x02, 0x03}. Verify inside \texttt{./build/riscv-sim --debug build/lab1.bin} with \texttt{x 0 16}.
+\end{enumerate}
+
+\end{document}

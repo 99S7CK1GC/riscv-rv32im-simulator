@@ -1,0 +1,141 @@
+\documentclass[11pt]{article}
+\usepackage{riscv_guide}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    \vspace*{1.8cm}
+    {\Large\textcolor{rvteal}{\textbf{RISC-V FROM ABSOLUTE ZERO --- PART 2}}}\\[0.5cm]
+    {\Huge\textbf{\textcolor{rvnavy}{Arithmetic, Shifts, RV32M, Branches \& Loops}}}\\[1.0cm]
+    {\large\textcolor{rvslate}{Signed vs.\ Unsigned Operations, Immediates, and Hardware Fault Labs}}\\[2.0cm]
+    \begin{keybox}{Learning Objectives}
+        After completing Part 2 and running the labs, you will be able to:
+        \begin{itemize}[leftmargin=1.5em]
+            \item Distinguish signed vs.\ unsigned comparisons (\texttt{slt} vs.\ \texttt{sltu}, \texttt{blt} vs.\ \texttt{bltu}) and shifts (\texttt{sra} vs.\ \texttt{srl}).
+            \item Load full 32-bit constants using \texttt{lui + addi} (and the \texttt{li} pseudo-instruction).
+            \item Use the \texttt{RV32M} hardware multiply/divide extension (\texttt{mul}, \texttt{mulh*}, \texttt{div*}, \texttt{rem*}) including edge cases.
+            \item Write loops and diagnose broken sign-extension or inverted-branch faults in \texttt{interactive\_sim.py --bug}.
+        \end{itemize}
+    \end{keybox}
+    \vfill
+    {\small Repository: \texttt{99S7CK1GC/riscv-rv32im-simulator}}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+\section{RV32I Arithmetic, Logic, and Shifts}
+Every R-type instruction takes two source registers (\texttt{rs1}, \texttt{rs2}) and writes one destination register (\texttt{rd}). Its I-type cousin replaces \texttt{rs2} with a sign-extended 12-bit immediate in $[-2048, +2047]$.
+
+\subsection{Logical vs.\ Arithmetic Right Shift (\texttt{srl} vs.\ \texttt{sra})}
+When shifting right by $k$ bits ($0 \le k \le 31$):
+\begin{itemize}
+    \item \textbf{Logical (\texttt{srl}, \texttt{srli}):} Shifts in \texttt{0}s from the left (treats value as unsigned).
+    \item \textbf{Arithmetic (\texttt{sra}, \texttt{srai}):} Copies the sign bit (bit~31) from the left (divides signed integers by $2^k$, rounding toward $-\infty$).
+\end{itemize}
+For example, with $x = -16 = \texttt{0xFFFFFFF0}$:
+\[
+    \texttt{srli } (x, 2) = \texttt{0x3FFFFFFC}, \qquad \texttt{srai } (x, 2) = \texttt{0xFFFFFFFC} = -4
+\]
+
+\subsection{Signed vs.\ Unsigned Comparison (\texttt{slt} vs.\ \texttt{sltu})}
+Consider $a = \texttt{0xFFFFFFFF}$ ($-1$ signed, $4{,}294{,}967{,}295$ unsigned) and $b = 1$:
+\begin{itemize}
+    \item \texttt{slt rd, a, b} evaluates $-1 < 1 \Rightarrow \texttt{1}$.
+    \item \texttt{sltu rd, a, b} evaluates $4{,}294{,}967{,}295 < 1 \Rightarrow \texttt{0}$.
+\end{itemize}
+
+\section{Building 32-Bit Constants: \texttt{lui}, \texttt{addi}, and \texttt{li}}
+Because every instruction is 32 bits wide, an I-type instruction only has room for a 12-bit immediate ($[-2048, 2047]$). To load any 32-bit value, RISC-V combines:
+\begin{enumerate}
+    \item \texttt{lui rd, hi20}: places 20 bits into bits $31\dots 12$ and zeros bits $11\dots 0$.
+    \item \texttt{addi rd, rd, lo12}: adds the lower signed 12 bits.
+\end{enumerate}
+
+\begin{pitfallbox}{The Bit-11 Sign-Carry Rule}
+Because \texttt{addi}'s 12-bit immediate is \textbf{sign-extended}, if bit~11 of your target constant is \texttt{1} (so $\text{lo12} \ge \texttt{0x800}$), \texttt{addi} adds a negative number ($-4096 + \text{lo12}$). Therefore \texttt{hi20} must be incremented by $+1$. Our assembler's \texttt{li rd, const} handles this automatically! For instance, \texttt{li t3, 0xFFF1} expands to \texttt{lui t3, 0x10} (\texttt{0x10000}) followed by \texttt{addi t3, t3, -15} ($0x10000 - 15 = \texttt{0xFFF1}$).
+\end{pitfallbox}
+
+\section{The RV32M Extension: Multiply and Divide}
+Our simulator implements the full \texttt{RV32M} standard extension (\texttt{funct7 = 0x01}):
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Instruction} & \textbf{Exact 32-bit Result} \\
+\midrule
+\texttt{mul rd, rs1, rs2} & Low 32 bits of $\text{rs1} \times \text{rs2}$ (same for signed/unsigned) \\
+\texttt{mulh / mulhsu / mulhu} & High 32 bits of $64$-bit product (signed$\times$signed, signed$\times$unsigned, unsigned$\times$unsigned) \\
+\texttt{div / divu} & Signed / unsigned quotient (truncates toward zero) \\
+\texttt{rem / remu} & Signed / unsigned remainder (sign matches dividend) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{RISC-V Division Edge Cases (No Exceptions!)}
+Unlike x86, RISC-V \texttt{div}/\texttt{rem} \textbf{never trap} on division by zero or signed overflow:
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Condition} & \textbf{\texttt{div} / \texttt{divu} Result} & \textbf{\texttt{rem} / \texttt{remu} Result} \\
+\midrule
+Divisor $= 0$ & \texttt{0xFFFFFFFF} ($-1$ signed) & Dividend (\texttt{rs1}) \\
+$\texttt{INT32\_MIN} / (-1)$ (signed only) & \texttt{INT32\_MIN} (\texttt{0x80000000}) & \texttt{0} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Branches and Loops}
+RISC-V has six conditional branch instructions: \texttt{beq}, \texttt{bne}, \texttt{blt}, \texttt{bge}, \texttt{bltu}, and \texttt{bgeu}. Each compares \texttt{rs1} and \texttt{rs2} and jumps to \texttt{PC + offset} if true, or \texttt{PC + 4} if false.
+
+\begin{labbox}{2.1 --- Verify RV32M \& Negative Shifts in \texttt{riscv-sim}}
+Assemble and run the built-in RV32IM test suite with trace and stats enabled:
+\begin{lstlisting}[language=bash]
+python3 tools/assembler.py tests/test_rv32im.s build/test_rv32im.bin build/test_rv32im.hex
+./build/riscv-sim -t -s build/test_rv32im.bin
+\end{lstlisting}
+Verify that \texttt{RV32M Ops: 6}, \texttt{M\_OK} is printed, and exit code is \texttt{0}.
+\end{labbox}
+
+\begin{labbox}{2.2 --- Hardware Bug Lab: Break Sign Extension \& Branches}
+Run the interactive lab and inject Bug \#2 (Broken Sign Extension) on \texttt{tests/fibonacci.bin}:
+\begin{lstlisting}[language=bash]
+python3 interactive_sim.py --bug tests/fibonacci.bin
+\end{lstlisting}
+Watch instruction \#10 (\texttt{beq zero, zero, -20}): when sign extension is broken, \texttt{-20} turns into a huge positive offset, so the loop fails to jump backward! Repeat with Bug \#4 (Inverted Branch) to watch the loop exit immediately on cycle 5.
+\end{labbox}
+
+\section{Exercises (With Worked Solutions)}
+\begin{enumerate}
+    \item Encode \texttt{li a0, 0x12345800} manually as \texttt{lui} + \texttt{addi}.
+    \item What does \texttt{div a0, a1, zero} return when \texttt{a1 = 42}? What does \texttt{rem a0, a1, zero} return?
+    \item Write a loop that computes $\sum_{k=1}^{10} k = 55$ and prints it using syscall \texttt{a7 = 1}.
+\end{enumerate}
+
+\subsection*{Worked Solutions}
+\begin{enumerate}
+    \item Lower 12 bits = \texttt{0x800} ($-2048$ signed), so bit 11 is 1! Add $+1$ to upper 20 bits: \texttt{0x12345 + 1 = 0x12346}. Result: \texttt{lui a0, 0x12346} followed by \texttt{addi a0, a0, -2048}. Check: $\texttt{0x12346000} - 2048 = \texttt{0x12345800}$.
+    \item Per spec: \texttt{div} returns \texttt{0xFFFFFFFF} ($-1$); \texttt{rem} returns the dividend \texttt{42}.
+    \item
+\begin{lstlisting}[language=riscv]
+.text
+main:
+    addi t0, zero, 1      # k = 1
+    addi t1, zero, 11     # limit = 11
+    addi a0, zero, 0      # sum = 0
+loop:
+    beq  t0, t1, done
+    add  a0, a0, t0
+    addi t0, t0, 1
+    j    loop
+done:
+    addi a7, zero, 1
+    ecall
+    addi a0, zero, 0
+    addi a7, zero, 93
+    ecall
+\end{lstlisting}
+\end{enumerate}
+
+\end{document}
